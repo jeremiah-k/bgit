@@ -5,21 +5,26 @@ REPO_PATH="."
 OUTPUT_DIR="${DEFAULT_OUTPUT}"
 INCLUDE_SUBMODULES=false
 NO_COMPRESS=false
+INCLUDE_VENVS=false
+VENV_PATHS=()
 usage() {
 	cat <<'USAGE'
 Usage: git-bundle [OPTIONS]
 Create a compressed git bundle for offline analysis.
 Options:
-    -r, --repo PATH       Path to git repository (default: current directory)
-    -o, --output DIR      Output directory (default: ~/tmp/dev)
-    -s, --submodules      Include git submodules
-    --no-compress         Skip gzip compression
-    -h, --help            Show this help message
+    -r, --repo PATH          Path to git repository (default: current directory)
+    -o, --output DIR         Output directory (default: ~/tmp/dev)
+    -s, --submodules         Include git submodules
+    -V, --venvs              Auto-discover and bundle Python venvs
+        --venv-path PATH     Bundle a specific venv directory (repeatable)
+        --no-compress        Skip gzip compression
+    -h, --help               Show this help message
 Output: {repo-name}_{YYYY-MM-DD_HH-MM-SS}.bundle[.gz]
+        {repo-name}_{YYYY-MM-DD_HH-MM-SS}_{venv-name}.tar[.gz]
 USAGE
 }
 parse_args() {
-	parsed=$(getopt -o "r:o:sh" --long "repo:,output:,submodules,no-compress,help" -n "git-bundle" -- "$@")
+	parsed=$(getopt -o "r:o:sVh" --long "repo:,output:,submodules,venvs,venv-path:,no-compress,help" -n "git-bundle" -- "$@")
 	eval set -- "${parsed}"
 	while true; do
 		case "$1" in
@@ -34,6 +39,14 @@ parse_args() {
 		-s | --submodules)
 			INCLUDE_SUBMODULES=true
 			shift
+			;;
+		-V | --venvs)
+			INCLUDE_VENVS=true
+			shift
+			;;
+		--venv-path)
+			VENV_PATHS+=("$2")
+			shift 2
 			;;
 		--no-compress)
 			NO_COMPRESS=true
@@ -76,6 +89,22 @@ get_repo_name() {
 	echo "${name}"
 }
 get_timestamp() { date '+%Y-%m-%d_%H-%M-%S'; }
+is_venv() {
+	local dir="$1"
+	[[ -f "${dir}/pyvenv.cfg" ]] || return 1
+	grep -q '^home *= *' "${dir}/pyvenv.cfg" 2>/dev/null
+}
+discover_venvs() {
+	local root="$1"
+	find "${root}" \
+		-maxdepth 4 \
+		-type f \
+		-name "pyvenv.cfg" \
+		-not -path "*/.git/*" \
+		-not -path "*/node_modules/*" \
+		-exec dirname {} \; 2>/dev/null |
+		sort -u
+}
 create_bundle() {
 	git -C "$1" bundle create "$2" --all
 	if [[ ${INCLUDE_SUBMODULES} == true ]]; then
@@ -91,6 +120,72 @@ compress_bundle() {
 	gzip -f "$1"
 	echo "${1}.gz"
 }
+bundle_venvs() {
+	local repo_path="$1"
+	local bundle_base="$2"
+	local venvs=()
+
+	# Collect auto-discovered venvs
+	if [[ ${INCLUDE_VENVS} == true ]]; then
+		while IFS= read -r venv_dir; do
+			[[ -z ${venv_dir-} ]] && continue
+			# shellcheck disable=SC2310
+			if is_venv "${venv_dir}"; then
+				venvs+=("${venv_dir}")
+			fi
+		done < <(discover_venvs "${repo_path}")
+	fi
+
+	# Collect explicitly specified venvs
+	local venv_path
+	for venv_path in ${VENV_PATHS[@]+"${VENV_PATHS[@]}"}; do
+		local resolved
+		if [[ ${venv_path} != /* ]]; then
+			resolved="${repo_path}/${venv_path}"
+		else
+			resolved="${venv_path}"
+		fi
+		# shellcheck disable=SC2310
+		if is_venv "${resolved}"; then
+			venvs+=("${resolved}")
+		else
+			echo "Warning: '${venv_path}' is not a valid venv (missing pyvenv.cfg with 'home' key), skipping" >&2
+		fi
+	done
+
+	[[ ${#venvs[@]} -eq 0 ]] && return 0
+
+	# Deduplicate by real path
+	local unique_venvs=()
+	local seen_dirs=()
+	local venv
+	for venv in ${venvs[@]+"${venvs[@]}"}; do
+		local venv_real
+		venv_real="$(cd "${venv}" && pwd)"
+		local seen=false
+		local s
+		for s in ${seen_dirs[@]+"${seen_dirs[@]}"}; do
+			[[ ${s} == "${venv_real}" ]] && seen=true && break
+		done
+		if [[ ${seen} == false ]]; then
+			unique_venvs+=("${venv}")
+			seen_dirs+=("${venv_real}")
+		fi
+	done
+
+	for venv in ${unique_venvs[@]+"${unique_venvs[@]}"}; do
+		local venv_name
+		venv_name="$(basename "${venv}")"
+		local venv_archive="${bundle_base}_${venv_name}.tar"
+		echo "Bundling venv: ${venv_name}"
+		tar -cf "${venv_archive}" -C "$(dirname "${venv}")" "$(basename "${venv}")"
+		if [[ ${NO_COMPRESS} == false ]]; then
+			gzip -f "${venv_archive}"
+			venv_archive="${venv_archive}.gz"
+		fi
+		echo "Venv bundled: ${venv_archive}"
+	done
+}
 main() {
 	parse_args "$@"
 	REPO_PATH=$(cd "${REPO_PATH}" && pwd)
@@ -101,9 +196,15 @@ main() {
 	local timestamp
 	timestamp=$(get_timestamp)
 	local bundle_path="${OUTPUT_DIR}/${repo_name}_${timestamp}.bundle"
+	local bundle_base="${bundle_path%.bundle}"
 	echo "Creating bundle for: ${repo_name}"
 	create_bundle "${REPO_PATH}" "${bundle_path}"
 	[[ ${NO_COMPRESS} == false ]] && bundle_path=$(compress_bundle "${bundle_path}")
 	echo "Bundle created: ${bundle_path}"
+
+	# Bundle venvs if requested
+	if [[ ${INCLUDE_VENVS} == true ]] || [[ ${#VENV_PATHS[@]} -gt 0 ]]; then
+		bundle_venvs "${REPO_PATH}" "${bundle_base}"
+	fi
 }
 main "$@"
