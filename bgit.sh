@@ -127,13 +127,15 @@ bundle_venvs() {
 
 	# Collect auto-discovered venvs
 	if [[ ${INCLUDE_VENVS} == true ]]; then
+		local discovered
+		discovered="$(discover_venvs "${repo_path}")"
 		while IFS= read -r venv_dir; do
 			[[ -z ${venv_dir-} ]] && continue
 			# shellcheck disable=SC2310
 			if is_venv "${venv_dir}"; then
 				venvs+=("${venv_dir}")
 			fi
-		done < <(discover_venvs "${repo_path}")
+		done <<<"${discovered}"
 	fi
 
 	# Collect explicitly specified venvs
