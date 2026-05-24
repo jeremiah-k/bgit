@@ -97,7 +97,7 @@ is_venv() {
 discover_venvs() {
 	local root="$1"
 	find "${root}" \
-		-maxdepth 4 \
+		-maxdepth 5 \
 		-type f \
 		-name "pyvenv.cfg" \
 		-not -path "*/.git/*" \
@@ -176,11 +176,13 @@ bundle_venvs() {
 	done
 
 	for venv in ${unique_venvs[@]+"${unique_venvs[@]}"}; do
-		local venv_name
-		venv_name="$(basename "${venv}")"
+		local venv_rel_path="${venv#"${repo_path}"/}"
+		local venv_name="${venv_rel_path//\//_}"
+		venv_name="${venv_name#/}"
+		[[ -z ${venv_name} || ${venv_name} == "." ]] && venv_name="root"
 		local venv_archive="${bundle_base}_${venv_name}.tar"
 		echo "Bundling venv: ${venv_name}"
-		tar -cf "${venv_archive}" -C "$(dirname "${venv}")" "$(basename "${venv}")"
+		tar -cf "${venv_archive}" --exclude='__pycache__' -C "$(dirname "${venv}")" "$(basename "${venv}")"
 		if [[ ${NO_COMPRESS} == false ]]; then
 			gzip -f "${venv_archive}"
 			venv_archive="${venv_archive}.gz"
