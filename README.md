@@ -23,11 +23,23 @@ git-bundle [OPTIONS]
 ### Output
 
 ```text
-{repo-name}_{YYYY-MM-DD_HH-MM-SS}.bundle[.gz]          (without --venvs)
-{repo-name}_{YYYY-MM-DD_HH-MM-SS}.tar[.gz]              (with --venvs / --venv-path)
+{repo-name}_{YYYY-MM-DD_HH-MM-SS}.bundle[.gz]     (without --venvs)
+{repo-name}_{YYYY-MM-DD_HH-MM-SS}.tar[.gz]         (with --venvs / --venv-path)
 ```
 
-The `.tar` package contains the git bundle and all discovered/specified venv directories.
+The `.tar` package contains the git bundle plus a portable venv snapshot:
+`requirements.txt` + downloaded wheels for offline install, along with a
+`recreate_venvs.sh` helper to rebuild the venvs on the target machine.
+
+## Offline Venv Restore
+
+After extracting the `.tar` package:
+
+```bash
+tar xf {package}.tar.gz
+./recreate_venvs.sh              # auto-detects Python version
+./recreate_venvs.sh /usr/bin/python3.12  # or specify explicitly
+```
 
 ## Example
 

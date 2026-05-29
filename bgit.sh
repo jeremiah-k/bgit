@@ -15,7 +15,7 @@ Options:
     -r, --repo PATH          Path to git repository (default: current directory)
     -o, --output DIR         Output directory (default: ~/tmp/dev)
     -s, --submodules         Include git submodules
-    -V, --venvs              Auto-discover and bundle Python venvs
+    -V, --venvs              Auto-discover and bundle Python venv packages
         --venv-path PATH     Bundle a specific venv directory (repeatable)
         --no-compress        Skip gzip compression
     -h, --help               Show this help message
@@ -107,21 +107,6 @@ discover_venvs() {
 		-exec dirname {} \; 2>/dev/null |
 		sort -u
 }
-create_bundle() {
-	git -C "$1" bundle create "$2" --all
-	if [[ ${INCLUDE_SUBMODULES} == true ]]; then
-		while IFS= read -r submodule_path; do
-			[[ -z ${submodule_path} ]] && continue
-			local sub_bundle
-			sub_bundle="${2%.bundle}_$(basename "${submodule_path}").bundle"
-			git -C "$1/${submodule_path}" bundle create "${sub_bundle}" --all
-		done < <(git -C "$1" config --file .gitmodules --get-regexp path 2>/dev/null | awk '{print $2}' || true)
-	fi
-}
-compress_bundle() {
-	gzip -f "$1"
-	echo "${1}.gz"
-}
 collect_venvs() {
 	local repo_path="$1"
 	local venvs=()
@@ -181,10 +166,132 @@ collect_venvs() {
 		fi
 	done
 
+	[[ ${#unique_venvs[@]} -eq 0 ]] && return 1
+
 	# Print one path per line
 	for venv in "${unique_venvs[@]}"; do
 		echo "${venv}"
 	done
+}
+# Export a venv's packages as requirements.txt + wheel cache for offline install.
+# Creates a portable snapshot: requirements.txt, wheels/, python_version
+export_venv() {
+	local venv_path="$1"
+	local dest_dir="$2"
+	local venv_name="$3"
+
+	# Extract Python version from pyvenv.cfg
+	local python_ver
+	python_ver="$(sed -n 's/^version *= *//p' "${venv_path}/pyvenv.cfg" | head -1)"
+	echo "${python_ver:-unknown}" >"${dest_dir}/python_version"
+
+	# Find pip in the venv
+	local pip_cmd=""
+	for candidate in "${venv_path}/bin/pip" "${venv_path}/bin/pip3"; do
+		if [[ -x ${candidate} ]]; then
+			pip_cmd="${candidate}"
+			break
+		fi
+	done
+
+	if [[ -z ${pip_cmd} ]]; then
+		echo "  Warning: No pip found in '${venv_name}', writing empty requirements" >&2
+		touch "${dest_dir}/requirements.txt"
+		return 0
+	fi
+
+	# pip freeze — capture installed packages
+	echo "  Exporting packages from ${venv_name}..."
+	"${pip_cmd}" freeze >"${dest_dir}/requirements.txt"
+
+	# pip download — fetch wheels for offline install
+	local req_count
+	req_count="$(grep -cvE '^\s*$|^\s*#' "${dest_dir}/requirements.txt" 2>/dev/null || echo 0)"
+	if [[ ${req_count} -eq 0 ]]; then
+		echo "  No packages to download for ${venv_name}"
+		return 0
+	fi
+
+	echo "  Downloading ${req_count} package(s) for ${venv_name}..."
+	mkdir -p "${dest_dir}/wheels"
+	if ! "${pip_cmd}" download -r "${dest_dir}/requirements.txt" -d "${dest_dir}/wheels" 2>/dev/null; then
+		echo "  Warning: Some packages could not be downloaded for ${venv_name}" >&2
+	fi
+}
+# Generate a recreate_venvs.sh helper script in the staging directory.
+generate_recreate_script() {
+	local staging_dir="$1"
+	cat >"${staging_dir}/recreate_venvs.sh" <<'RECREATE'
+#!/usr/bin/env bash
+# Recreate Python virtual environments from exported packages.
+#
+# Usage: ./recreate_venvs.sh [python-path]
+#   python-path  Optional path to Python executable.
+#                Defaults to python3 or pythonX based on exported version.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VENV_DIR="${SCRIPT_DIR}/venvs"
+
+if [[ ! -d "${VENV_DIR}" ]]; then
+	echo "Error: No venvs directory found at ${VENV_DIR}" >&2
+	exit 1
+fi
+
+for venv_export in "${VENV_DIR}"/*/; do
+	[[ -d "${venv_export}" ]] || continue
+
+	venv_name="$(basename "${venv_export}")"
+	python_ver="$(cat "${venv_export}/python_version" 2>/dev/null || echo "unknown")"
+	req_file="${venv_export}/requirements.txt"
+	wheels_dir="${venv_export}/wheels"
+
+	echo "=== Recreating venv: ${venv_name} (Python ${python_ver}) ==="
+
+	# Find Python executable
+	python_cmd="${1:-}"
+	if [[ -z "${python_cmd}" ]]; then
+		python_cmd="python${python_ver%%.*}"
+		if ! command -v "${python_cmd}" &>/dev/null; then
+			python_cmd="python3"
+		fi
+	fi
+	echo "Using: ${python_cmd} ($(${python_cmd} --version 2>&1))"
+
+	"${python_cmd}" -m venv "${venv_name}"
+
+	if [[ -f "${req_file}" ]]; then
+		if [[ -d "${wheels_dir}" ]] && [[ -n "$(ls -A "${wheels_dir}" 2>/dev/null)" ]]; then
+			echo "Installing from local wheels..."
+			"${venv_name}/bin/pip" install --no-index --find-links="${wheels_dir}" -r "${req_file}"
+		else
+			echo "Installing from PyPI (no local wheels)..."
+			"${venv_name}/bin/pip" install -r "${req_file}"
+		fi
+	fi
+
+	echo "Done: ${venv_name}"
+	echo
+done
+
+echo "All venvs recreated successfully."
+RECREATE
+	chmod +x "${staging_dir}/recreate_venvs.sh"
+}
+create_bundle() {
+	git -C "$1" bundle create "$2" --all
+	if [[ ${INCLUDE_SUBMODULES} == true ]]; then
+		while IFS= read -r submodule_path; do
+			[[ -z ${submodule_path} ]] && continue
+			local sub_bundle
+			sub_bundle="${2%.bundle}_$(basename "${submodule_path}").bundle"
+			git -C "$1/${submodule_path}" bundle create "${sub_bundle}" --all
+		done < <(git -C "$1" config --file .gitmodules --get-regexp path 2>/dev/null | awk '{print $2}' || true)
+	fi
+}
+compress_bundle() {
+	gzip -f "$1"
+	echo "${1}.gz"
 }
 main() {
 	parse_args "$@"
@@ -200,29 +307,51 @@ main() {
 	echo "Creating bundle for: ${repo_name}"
 	create_bundle "${REPO_PATH}" "${bundle_path}"
 
-	# If venvs requested, package everything into one archive
+	# If venvs requested, export packages and create portable archive
 	if [[ ${INCLUDE_VENVS} == true ]] || [[ ${#VENV_PATHS[@]} -gt 0 ]]; then
 		local venv_list
 		# shellcheck disable=SC2310,SC2312
 		if venv_list="$(collect_venvs "${REPO_PATH}")"; then
-			local package_path="${bundle_base}.tar"
-			local tar_args=(-cf "${package_path}" --exclude='__pycache__')
-			tar_args+=(-C "${OUTPUT_DIR}" "$(basename "${bundle_path}")")
+			# Create staging directory
+			local staging
+			staging="$(mktemp -d)"
+			# shellcheck disable=SC2064
+			trap 'rm -rf "${staging}"' EXIT
+
+			# Copy bundle into staging
+			cp "${bundle_path}" "${staging}/"
+
+			# Export each venv
+			mkdir -p "${staging}/venvs"
+			local venv_count=0
 			while IFS= read -r venv; do
 				[[ -z ${venv-} ]] && continue
-				local venv_rel="${venv#"${repo_path}"/}"
-				tar_args+=(-C "${repo_path}" "${venv_rel}")
+				local venv_rel="${venv#"${REPO_PATH}"/}"
+				local venv_name="${venv_rel//\//_}"
+				[[ -z ${venv_name} || ${venv_name} == "." ]] && venv_name="root"
+				mkdir -p "${staging}/venvs/${venv_name}"
+				export_venv "${venv}" "${staging}/venvs/${venv_name}" "${venv_name}"
+				venv_count=$((venv_count + 1))
 			done <<<"${venv_list}"
-			local venv_count
-			venv_count="$(grep -c '.' <<<"${venv_list}")"
+
+			# Generate recreate helper script
+			generate_recreate_script "${staging}"
+
+			# Package everything into one archive
+			local package_path="${bundle_base}.tar"
 			echo "Packaging ${venv_count} venv(s) with bundle"
-			tar "${tar_args[@]}"
+			tar -cf "${package_path}" -C "${staging}" .
 			rm -f "${bundle_path}"
+
 			if [[ ${NO_COMPRESS} == false ]]; then
 				gzip -f "${package_path}"
 				package_path="${package_path}.gz"
 			fi
 			echo "Package created: ${package_path}"
+
+			# Cleanup staging
+			rm -rf "${staging}"
+			trap - EXIT
 			return 0
 		fi
 		echo "No venvs found, falling back to bundle-only output"
