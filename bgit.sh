@@ -20,7 +20,7 @@ Options:
         --no-compress        Skip gzip compression
     -h, --help               Show this help message
 Output: {repo-name}_{YYYY-MM-DD_HH-MM-SS}.bundle[.gz]
-        {repo-name}_{YYYY-MM-DD_HH-MM-SS}_{venv-name}.tar[.gz]
+    or: {repo-name}_{YYYY-MM-DD_HH-MM-SS}.tar[.gz] (with --venvs / --venv-path)
 USAGE
 }
 parse_args() {
@@ -120,9 +120,8 @@ compress_bundle() {
 	gzip -f "$1"
 	echo "${1}.gz"
 }
-bundle_venvs() {
+collect_venvs() {
 	local repo_path="$1"
-	local bundle_base="$2"
 	local venvs=()
 
 	# Collect auto-discovered venvs
@@ -155,7 +154,7 @@ bundle_venvs() {
 		fi
 	done
 
-	[[ ${#venvs[@]} -eq 0 ]] && return 0
+	[[ ${#venvs[@]} -eq 0 ]] && return 1
 
 	# Deduplicate by real path
 	local unique_venvs=()
@@ -175,19 +174,9 @@ bundle_venvs() {
 		fi
 	done
 
+	# Print one path per line
 	for venv in ${unique_venvs[@]+"${unique_venvs[@]}"}; do
-		local venv_rel_path="${venv#"${repo_path}"/}"
-		local venv_name="${venv_rel_path//\//_}"
-		venv_name="${venv_name#/}"
-		[[ -z ${venv_name} || ${venv_name} == "." ]] && venv_name="root"
-		local venv_archive="${bundle_base}_${venv_name}.tar"
-		echo "Bundling venv: ${venv_name}"
-		tar -cf "${venv_archive}" --exclude='__pycache__' -C "$(dirname "${venv}")" "$(basename "${venv}")"
-		if [[ ${NO_COMPRESS} == false ]]; then
-			gzip -f "${venv_archive}"
-			venv_archive="${venv_archive}.gz"
-		fi
-		echo "Venv bundled: ${venv_archive}"
+		echo "${venv}"
 	done
 }
 main() {
@@ -203,12 +192,37 @@ main() {
 	local bundle_base="${bundle_path%.bundle}"
 	echo "Creating bundle for: ${repo_name}"
 	create_bundle "${REPO_PATH}" "${bundle_path}"
+
+	# If venvs requested, package everything into one archive
+	if [[ ${INCLUDE_VENVS} == true ]] || [[ ${#VENV_PATHS[@]} -gt 0 ]]; then
+		local venv_list
+		# shellcheck disable=SC2310,SC2312
+		if venv_list="$(collect_venvs "${REPO_PATH}")"; then
+			local package_path="${bundle_base}.tar"
+			local tar_args=(-cf "${package_path}" --exclude='__pycache__')
+			tar_args+=(-C "${OUTPUT_DIR}" "$(basename "${bundle_path}")")
+			while IFS= read -r venv; do
+				[[ -z ${venv-} ]] && continue
+				local venv_rel="${venv#"${repo_path}"/}"
+				tar_args+=(-C "${repo_path}" "${venv_rel}")
+			done <<<"${venv_list}"
+			local venv_count
+			venv_count="$(grep -c '.' <<<"${venv_list}")"
+			echo "Packaging ${venv_count} venv(s) with bundle"
+			tar "${tar_args[@]}"
+			rm -f "${bundle_path}"
+			if [[ ${NO_COMPRESS} == false ]]; then
+				gzip -f "${package_path}"
+				package_path="${package_path}.gz"
+			fi
+			echo "Package created: ${package_path}"
+			return 0
+		fi
+		echo "No venvs found, falling back to bundle-only output"
+	fi
+
+	# No venvs — just compress the bundle
 	[[ ${NO_COMPRESS} == false ]] && bundle_path=$(compress_bundle "${bundle_path}")
 	echo "Bundle created: ${bundle_path}"
-
-	# Bundle venvs if requested
-	if [[ ${INCLUDE_VENVS} == true ]] || [[ ${#VENV_PATHS[@]} -gt 0 ]]; then
-		bundle_venvs "${REPO_PATH}" "${bundle_base}"
-	fi
 }
 main "$@"

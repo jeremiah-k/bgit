@@ -23,9 +23,11 @@ git-bundle [OPTIONS]
 ### Output
 
 ```
-{repo-name}_{YYYY-MM-DD_HH-MM-SS}.bundle[.gz]
-{repo-name}_{YYYY-MM-DD_HH-MM-SS}_{venv-name}.tar[.gz]
+{repo-name}_{YYYY-MM-DD_HH-MM-SS}.bundle[.gz]          (without --venvs)
+{repo-name}_{YYYY-MM-DD_HH-MM-SS}.tar[.gz]              (with --venvs / --venv-path)
 ```
+
+The `.tar` package contains the git bundle and all discovered/specified venv directories.
 
 ## Example
 
@@ -39,12 +41,12 @@ git-bundle [OPTIONS]
 # Include submodules and skip compression
 ./bgit.sh -s --no-compress
 
-# Auto-discover and bundle all Python venvs
+# Auto-discover and bundle all Python venvs into one package
 ./bgit.sh -V
 
-# Bundle a specific venv
+# Bundle a specific venv into one package
 ./bgit.sh --venv-path .venv
 
-# Combine: bundle repo + auto-discover venvs + specific venv
+# Combine: auto-discover + explicit venv in one package
 ./bgit.sh -V --venv-path /path/to/custom-env
 ```
