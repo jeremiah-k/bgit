@@ -84,7 +84,9 @@ get_repo_name() {
 	local name
 	name=$(git -C "$1" config --get remote.origin.url 2>/dev/null | sed 's/.*\///' | sed 's/\.git$//' || true)
 	if [[ -z ${name} ]]; then
-		name=$(basename "$(cd "$1" && pwd)")
+		local repo_dir
+		repo_dir="$(cd "$1" && pwd)" || true
+		name="$(basename "${repo_dir}")"
 	fi
 	echo "${name}"
 }

@@ -4,7 +4,7 @@ Script for bundling a git repo for offline analysis.
 
 ## Usage
 
-```
+```text
 git-bundle [OPTIONS]
 ```
 
@@ -22,7 +22,7 @@ git-bundle [OPTIONS]
 
 ### Output
 
-```
+```text
 {repo-name}_{YYYY-MM-DD_HH-MM-SS}.bundle[.gz]          (without --venvs)
 {repo-name}_{YYYY-MM-DD_HH-MM-SS}.tar[.gz]              (with --venvs / --venv-path)
 ```
