@@ -138,21 +138,23 @@ collect_venvs() {
 	fi
 
 	# Collect explicitly specified venvs
-	local venv_path
-	for venv_path in ${VENV_PATHS[@]+"${VENV_PATHS[@]}"}; do
-		local resolved
-		if [[ ${venv_path} != /* ]]; then
-			resolved="${repo_path}/${venv_path}"
-		else
-			resolved="${venv_path}"
-		fi
-		# shellcheck disable=SC2310
-		if is_venv "${resolved}"; then
-			venvs+=("${resolved}")
-		else
-			echo "Warning: '${venv_path}' is not a valid venv (missing pyvenv.cfg with 'home' key), skipping" >&2
-		fi
-	done
+	if [[ ${#VENV_PATHS[@]} -gt 0 ]]; then
+		local venv_path
+		for venv_path in "${VENV_PATHS[@]}"; do
+			local resolved
+			if [[ ${venv_path} != /* ]]; then
+				resolved="${repo_path}/${venv_path}"
+			else
+				resolved="${venv_path}"
+			fi
+			# shellcheck disable=SC2310
+			if is_venv "${resolved}"; then
+				venvs+=("${resolved}")
+			else
+				echo "Warning: '${venv_path}' is not a valid venv (missing pyvenv.cfg with 'home' key), skipping" >&2
+			fi
+		done
+	fi
 
 	[[ ${#venvs[@]} -eq 0 ]] && return 1
 
@@ -160,12 +162,15 @@ collect_venvs() {
 	local unique_venvs=()
 	local seen_dirs=()
 	local venv
-	for venv in ${venvs[@]+"${venvs[@]}"}; do
+	for venv in "${venvs[@]}"; do
 		local venv_real
-		venv_real="$(cd "${venv}" && pwd)"
+		venv_real="$(cd "${venv}" && pwd)" || {
+			echo "Warning: '${venv}' no longer exists, skipping" >&2
+			continue
+		}
 		local seen=false
 		local s
-		for s in ${seen_dirs[@]+"${seen_dirs[@]}"}; do
+		for s in "${seen_dirs[@]}"; do
 			[[ ${s} == "${venv_real}" ]] && seen=true && break
 		done
 		if [[ ${seen} == false ]]; then
@@ -175,7 +180,7 @@ collect_venvs() {
 	done
 
 	# Print one path per line
-	for venv in ${unique_venvs[@]+"${unique_venvs[@]}"}; do
+	for venv in "${unique_venvs[@]}"; do
 		echo "${venv}"
 	done
 }
